@@ -1,97 +1,117 @@
-import 'package:flutter/material.dart';
-import 'package:vlc_flutter/vlcplayer.dart';
+import 'dart:async';
+import 'dart:io';
 
-void main() {
-  runApp(const MyApp());
-}
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:vlc_flutter/vlc_flutter.dart';
+
+void main() => runApp(const MyApp());
 
 class MyApp extends StatefulWidget {
-  const MyApp({Key? key}) : super(key: key);
+  const MyApp({super.key, this.controller});
+  final VlcPlayerController? controller;
 
   @override
   State<MyApp> createState() => _MyAppState();
 }
 
 class _MyAppState extends State<MyApp> {
-  final VLCController _controller = VLCController(args: ["-vvv"]);
+  late final VlcPlayerController _controller;
+  String? _error;
 
   @override
   void initState() {
     super.initState();
-    _controller.onEvent.listen((event) {
-      if (event.type == EventType.TimeChanged) {
-        debugPrint("==[${event.timeChanged}]==");
+    _controller = widget.controller ?? VlcPlayerController();
+    if (widget.controller == null) unawaited(_run(_load));
+  }
+
+  Future<void> _load() async {
+    final data = await rootBundle.load('integration_test/fixtures/sample.mp4');
+    final directory = await Directory.systemTemp.createTemp('vlc_example_');
+    final file = await File('${directory.path}/sample.mp4').writeAsBytes(
+      data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+    );
+    await _controller.setDataSource(path: file.path);
+  }
+
+  Future<void> _run(Future<void> Function() action) async {
+    try {
+      if (_error != null) setState(() => _error = null);
+      await action();
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = error.toString();
+        });
       }
-    });
+    }
+  }
 
-    _controller.onPlayerState.listen((state) {
-      debugPrint("--[$state]--");
-    });
-
-    load();
+  Future<void> _record() async {
+    final directory = await Directory.systemTemp.createTemp('vlc_recordings_');
+    await _controller.startRecording(directory.path);
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    if (widget.controller == null) _controller.dispose();
     super.dispose();
   }
 
-  load() async {
-    // rtmp://58.200.131.2:1935/livetv/natlgeo
-    await _controller.setDataSource(
-        uri: "https://v-cdn.zjol.com.cn/276996.mp4");
-  }
-
   @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      home: Scaffold(
-        appBar: AppBar(
-          title: const Text('VLCPlayer Plugin example'),
-        ),
-        body: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            AspectRatio(
-              aspectRatio: 16 / 9,
-              child: VLCVideoWidget(
-                controller: _controller,
-              ),
+  Widget build(BuildContext context) => MaterialApp(
+    home: Scaffold(
+      appBar: AppBar(title: const Text('VLC player')),
+      body: Column(
+        children: [
+          AspectRatio(
+            aspectRatio: 16 / 9,
+            child: VlcPlayerView(controller: _controller),
+          ),
+          ValueListenableBuilder<VlcPlayerValue>(
+            valueListenable: _controller,
+            builder: (context, value, child) =>
+                Text(_error ?? value.error ?? value.state.name),
+          ),
+          StreamBuilder<VlcRecordingState>(
+            stream: _controller.onRecordingChanged,
+            initialData: _controller.recordingState,
+            builder: (context, state) => Text(
+              state.data == VlcRecordingState.completed
+                  ? 'Saved ${_controller.lastRecordingPath}'
+                  : 'Recording ${state.data?.name}',
             ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: [
-                TextButton(
-                    child: const Text("play"),
-                    onPressed: () async {
-                      _controller.play();
-                    }),
-                TextButton(
-                    child: const Text("pause"),
-                    onPressed: () {
-                      _controller.pause();
-                    }),
-                TextButton(
-                    child: const Text("stop"),
-                    onPressed: () {
-                      _controller.stop();
-                    }),
-                TextButton(
-                    child: const Text("startRecord"),
-                    onPressed: () {
-                      _controller.startRecord("/sdcard/test/");
-                    }),
-                TextButton(
-                    child: const Text("stopRecord"),
-                    onPressed: () {
-                      _controller.stopRecord();
-                    })
-              ],
-            )
-          ],
-        ),
+          ),
+          Wrap(
+            spacing: 8,
+            children: [
+              TextButton(
+                onPressed: () => _run(_controller.play),
+                child: const Text('Play'),
+              ),
+              TextButton(
+                onPressed: () => _run(_controller.pause),
+                child: const Text('Pause'),
+              ),
+              TextButton(
+                onPressed: () => _run(_controller.stop),
+                child: const Text('Stop'),
+              ),
+              TextButton(
+                onPressed: () => _run(_record),
+                child: const Text('Record'),
+              ),
+              TextButton(
+                onPressed: () => _run(() async {
+                  await _controller.stopRecording();
+                }),
+                child: const Text('Stop recording'),
+              ),
+            ],
+          ),
+        ],
       ),
-    );
-  }
+    ),
+  );
 }

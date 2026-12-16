@@ -1,30 +1,39 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-
+import 'package:flutter/widgets.dart';
+import 'package:vlc_flutter/core/vlc_player_api.g.dart';
+import 'package:vlc_flutter/vlc_flutter.dart';
 import 'package:vlc_flutter_example/main.dart';
 
+class _Api extends VLCPlayerApi {
+  @override
+  Future<int> create(List<String> options) async => 1;
+  @override
+  Future<void> dispose(int vid) async {}
+  @override
+  Future<void> setDefaultBufferSize(
+    int width,
+    int height,
+    int textureId,
+  ) async {}
+  @override
+  Future<void> play(String uri, String path, int textureId) async {
+    plays++;
+  }
+
+  int plays = 0;
+}
+
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
-
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
-
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
+  testWidgets('example controls call the supplied controller', (tester) async {
+    final api = _Api();
+    final controller = VlcPlayerController(api: api);
+    await tester.pumpWidget(MyApp(controller: controller));
     await tester.pump();
-
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    expect(find.text('VLC player'), findsOneWidget);
+    await tester.tap(find.text('Play'));
+    await tester.pump();
+    expect(api.plays, 1);
+    await tester.pumpWidget(const SizedBox());
+    await controller.close();
   });
 }

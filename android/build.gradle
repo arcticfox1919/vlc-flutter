@@ -1,41 +1,32 @@
 group 'xyz.bczl.vlc_flutter'
-version '1.0'
+version '0.1.0'
 
 buildscript {
-    repositories {
-        google()
-        mavenCentral()
-    }
-
+    ext.kotlin_version = '2.4.20'
+    repositories { google(); mavenCentral() }
     dependencies {
-        classpath 'com.android.tools.build:gradle:7.4.1'
+        classpath 'com.android.tools.build:gradle:9.3.1'
+        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"
     }
 }
-
-rootProject.allprojects {
-    repositories {
-        google()
-        mavenCentral()
-    }
-}
-
 apply plugin: 'com.android.library'
 
 android {
-    compileSdkVersion 33
-
+    namespace 'xyz.bczl.vlc_flutter'
+    compileSdk 36
     defaultConfig {
-        minSdkVersion 19
-    }
-    lintOptions {
-        disable 'InvalidPackage'
+        minSdk 24
+        consumerProguardFiles 'consumer-rules.pro'
     }
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
     }
 }
-
+repositories { google(); mavenCentral() }
 dependencies {
-    implementation 'org.videolan.android:libvlc-all:3.6.0-eap5'
+    implementation 'org.videolan.android:libvlc-all:4.0.0-eap29'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
 }
+
+kotlin { compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 } }

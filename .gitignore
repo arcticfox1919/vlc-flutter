@@ -27,6 +27,8 @@
 .pub-cache/
 .pub/
 /build/
+**/android/build/
+**/android/.kotlin/
 
 # Android related
 **/android/**/gradle-wrapper.jar

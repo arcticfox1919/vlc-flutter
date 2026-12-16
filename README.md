@@ -1,193 +1,169 @@
-# vlc-flutter
+# vlc_flutter
 
-This is a Flutter wrapper plugin for libvlc.See their [website](https://www.videolan.org/).
+Native LibVLC 4 playback for Flutter on Android and iOS. The Dart controller API is shared; each platform provides its own external texture adapter.
 
-Todo:
+## Requirements
 
-- [x]  Android
-- [x]  iOS
+| Component | Version |
+| --- | --- |
+| Flutter | **3.50.2 stable or later**; `.fvmrc` pins development to 3.50.2 |
+| Dart language | 3.12 or later; Flutter 3.50.2 includes Dart 3.14.2 |
+| Android | API 24+, JDK 17+, AGP 9.3.1 / Gradle 9.5 in the example |
+| iOS | iOS 15+, Xcode and CocoaPods |
+| Android native package | `org.videolan.android:libvlc-all:4.0.0-eap29` |
+| Apple native package | `VLCKit 4.0.0a26` from CocoaPods |
 
-
+LibVLC 4 is still a development release. These published Android and Apple packages are pinned prereleases and contain different snapshots of the 4.x core. They do not require building VLC yourself. The common Dart contract normalizes state values, buffering percentages, and times in **milliseconds**; the Apple C API uses microseconds internally. Desktop playback is not implemented yet.
 
 ## Usage
 
-```yaml
-dependencies:
-  vlc_flutter: ^0.0.2
-```
-
-
 ```dart
-import 'package:vlc_flutter/vlcplayer.dart';
-```
+import 'package:vlc_flutter/vlc_flutter.dart';
 
-Create `VLCController`:
+final controller = VlcPlayerController();
 
-```dart
-// "-vvv" option
-// print as detailed a log as possible for debugging purposes
-VLCController _controller = VLCController(args:["-vvv"]);
-```
+// Put this widget in a bounded layout on either mobile platform.
+final video = AspectRatio(
+  aspectRatio: 16 / 9,
+  child: VlcPlayerView(controller: controller),
+);
 
-Create a view for playback:
-```dart
-AspectRatio(
-      aspectRatio: 16/9,
-      child: VLCVideoWidget(
-        controller: _controller,
-      ),
-    )
-```
+await controller.play(uri: 'https://example.com/video.mp4');
+// Or: await controller.play(path: localFile.path);
+await controller.pause();
+await controller.setTime(1500); // milliseconds
+await controller.play();
 
-Play video according to `uri`:
-```dart
-ElevatedButton(
-    child: Text("play"),
-    onPressed: () async {
-      await _controller.setDataSource(uri:"rtmp://58.200.131.2:1935/livetv/natlgeo");
-      _controller.play();
-    }),
-```
-
-Or just use the `play`:
-```dart
-_controller.play(uri:"rtmp://58.200.131.2:1935/livetv/natlgeo");
-```
-
-Play local resources:
-```dart
-_controller.play(path:"/sdcard/test/test.mp4");
-```
-
-Listening to the status of the player:
-
-```dart
-_controller.onPlayerState.listen((event) {
-  debugPrint("=*= $event =*=");
+final subscription = controller.onEvent.listen((event) {
+  if (event.error != null) print(event.error);
 });
+
+await subscription.cancel();
+await controller.close(); // Await native teardown, including pending creation.
+// In State.dispose(), controller.dispose() starts the same teardown synchronously.
 ```
 
+Create controllers on their Flutter engine's root isolate. Native work is dispatched off the UI thread; keep the isolate alive until `close()` finishes.
 
+Initialization errors propagate through `textureId` and are exposed in `controller.value.error`. Cancel application-owned stream subscriptions when disposing the view. Unknown native event types map to `VlcEventType.unknown`. Use the string IDs from `getTracks` for selection. The Android SDK can supply legacy numeric IDs in track events.
 
-Listening to player events:
+The widget rounds logical dimensions using its own Flutter view's device pixel ratio and sends physical dimensions only when they change. Call `setPhysicalBufferSize` when managing the texture yourself, or pass an explicit `devicePixelRatio` to `setBufferSize`.
+
+Android applications need the `INTERNET` manifest permission for network playback. Use application-accessible files and recording directories; storage access follows the host application's platform permissions. On iOS, use HTTPS or configure the host application's App Transport Security policy for its required sources.
+
+## Migrating from vlcplayer.dart
+
+Import `package:vlc_flutter/vlc_flutter.dart`. Use `VlcPlayerView(controller: controller)` with a `VlcPlayerController`. This is a breaking release. The old entry point and aliases have been removed.
+
+| Previous name | Current name |
+| --- | --- |
+| `VLCController`, `VLCVideoWidget` | `VlcPlayerController`, `VlcPlayerView` |
+| `VLCValue`, `VLCState` | `VlcPlayerValue`, `VlcPlayerState` |
+| `VLCEvent`, `EventType` | `VlcPlayerEvent`, `VlcEventType` |
+| `VLCTrack`, `VLCTrackType` | `VlcTrack`, `VlcTrackType` |
+| `VLCStatistics`, `VLCMetadata` | `VlcMediaStats`, `VlcMetadata` |
+| `VLCRecordingState`, `VLCNavigation` | `VlcRecordingState`, `VlcNavigation` |
+| `ScaleType`, `Position` | `VlcScaleType`, `VlcTitlePosition` |
+
+Enum values now use lowerCamelCase, including `VlcPlayerState.idle` (formerly `NothingSpecial`), `VlcPlayerState.playing` and `VlcScaleType.bestFit`. Native indices are unchanged. Migrate any stored enum names before calling `values.byName`. Consume typed events via `controller.onEvent` instead of constructing events from maps. The extension is now called `VlcMediaControls`. Ordinary method calls on the controller stay the same.
+
+## Shared media controls
+
+Import `package:vlc_flutter/vlc_flutter.dart` for the controller, extension methods and typed results. Queries depend on the active media, installed modules and device capabilities. Track and statistics queries are most useful after playback starts.
+
+| Feature | Dart API |
+| --- | --- |
+| Per-source options | `openMedia(uri: ..., options: [':network-caching=1000'], autoplay: true)` or `openMedia(path: ...)` |
+| Audio, video and subtitles | `getTracks`, `getSelectedTracks`, `selectTrack`, `selectTracks`, `unselectTracks` |
+| Video | `getVideoSize()` returns the selected track's encoded dimensions. `VlcEventType.videoSizeChanged` carries the render dimensions. `takeSnapshot()` returns PNG bytes of the output without Flutter overlays. |
+| Audio | `setMuted`, `isMuted`, `getEqualizerPresets`, `setEqualizerPreset` (null disables). Mute saves and restores volume, with a fallback of 100. |
+| Synchronization | `getAudioDelay`, `setAudioDelay`, `getSubtitleDelay`, `setSubtitleDelay` use signed Dart durations with microsecond precision. |
+| Media information | `getMetadata(VlcMetadata.title)`, `getStatistics()` return null when unavailable. Statistics include read bytes, input and demux rates, decoded audio/video, displayed and lost pictures. |
+| Navigation | `seekFast(Duration)`, `seekPositionFast(0.5)`, `getTitle`, `setTitle`, `getChapter`, `setChapter`, `nextChapter`, `previousChapter`, `navigate` |
+| Teletext | `getTeletext`, `setTeletext`, `getTeletextTransparency`, `setTeletextTransparency` |
+
+Use only trusted VLC arguments and media options. Apply your app's network and local-file access rules before passing user-provided sources to the controller. Pass exactly one source to `openMedia`. The existing `play()` method without arguments resumes the current media.
 
 ```dart
-_controller.onEvent.listen((event) {
-    if(event.type == EventType.PositionChanged){
-    	debugPrint("==[${event.positionChanged}]==");
-    }
-});
+final tracks = await controller.getTracks(VlcTrackType.audio);
+if (tracks.isNotEmpty) await controller.selectTrack(tracks.first.id);
+await controller.setSubtitleDelay(const Duration(milliseconds: -150));
+final stats = await controller.getStatistics();
+final png = await controller.takeSnapshot();
 ```
 
-Add subtitles:
+Snapshots use Android PixelCopy or iOS Core Image, with a temporary PNG in the application cache. They require a rendered frame and incur a separate copy and encoding cost. Avoid calling them in a frame loop. The physical texture budget is 16,777,216 pixels with a maximum side of 16,384. The widget scales oversized requests down. Explicit oversized requests fail.
+
+## Recording a live stream
+
+Start after the player reaches `VlcPlayerState.playing`. Supply an existing, writable, absolute directory inside the app's storage. LibVLC chooses the filename and container. Input and muxer support vary by stream and platform.
 
 ```dart
-// Loading local subtitles
-await _controller.addSlave(path: "/sdcard/test/Test.srt");
-// Set the position of the subtitles
-_controller.setVideoTitleDisplay(Position.Bottom, 1000);
+// Call once playback is running.
+await controller.startRecording(directory.path);
+
+// Later, when the user finishes recording.
+final savedPath = await controller.stopRecording();
 ```
 
-Recorded video:
+- `startRecording` waits for native confirmation (10 seconds by default). `stopRecording` waits for the native end event (15 seconds by default) and verifies a nonempty regular file in the requested directory. Both accept a `timeout`. An invalid directory argument throws. Replace `startRecord` and `stopRecord` with `startRecording` and `stopRecording`. Handle failures with `try` and `catch`.
+- Read `recordingState`, `isRecording`, `recordingError` and `lastRecordingPath`, or subscribe to `onRecordingChanged`. The raw `VlcEventType.recordChanged` event may arrive before the file check completes. A nonempty file still needs decoding to verify its contents.
+- Finish recording before switching sources or closing the player. `stop()` finalizes an active recording first. `close()` and `dispose()` release resources immediately and can interrupt recording. A timeout triggers best-effort cleanup.
+- Both adapters check storage at startup and every two seconds while recording, reserving 8 MiB for finalization. The check cannot prevent sudden exhaustion. A low-space event marks recording failed while allowing playback to continue.
+- A recording uses the current player input. During recording the widget can change layout while the native texture retains its dimensions. Only the last requested resize is applied after recording. An OS surface loss, background suspension, network failure or player shutdown can still interrupt the stream. Continuous background recording is outside this contract.
 
-```dart
-// Specify a directory and start recording
-_controller.startRecord("/sdcard/test/");
-// Stop Recording
-_controller.stopRecord();
+Run the device recording test from `example` with `flutter test integration_test/recording_test.dart -d <device-id>`. It checks a snapshot, resizes during recording and reopens the file in a new player to verify decoded frames. The default input is the bundled video. Add `--dart-define=VLC_TEST_STREAM=<url>` for a controlled live video stream with frequent keyframes. Avoid putting credentials in test URLs.
+
+## Native calls and video buffers
+
+- **Android:** Pigeon Native Interop and JNIgen bind the Kotlin host directly. Generated Flutter API callbacks deliver events. LibVLC renders to Flutter's `SurfaceProducer`, which uses ImageReader / HardwareBuffer on supported Android devices. A replacement Surface is requested when ImageReader dimensions change. VLC owns native crop/scale/subtitle composition; this can add a GPU pass before the Flutter import.
+- **iOS:** ffigen generates bindings to a small C control ABI. `NativeCallable.listener` delivers replies and events. The published VLCKit framework supplies the LibVLC C symbols directly. LibVLC's GLES output callbacks render into IOSurface-backed BGRA CVPixelBuffers; Flutter imports them as Metal textures.
+
+Video frames stay native. The Apple renderer uses a bounded pixel buffer pool, retains published buffers, drops frames under consumer backpressure, and coalesces frame notifications. It does not use `libvlc_video_set_callbacks`, `glReadPixels`, or CPU pixel-buffer locking. The handoff still requires a GPU render/conversion pass and `glFinish`, because Flutter's public pixel-buffer texture API does not accept a GLES fence. This is an SDR BGRA path; HDR passthrough is not implemented.
+
+Device codecs and drivers can introduce additional transfers. Older Android versions and unsupported HardwareBuffer configurations use Flutter's SurfaceTexture fallback. “No CPU pixel copy in this plugin” is not a guarantee of end-to-end zero-copy or a measured performance result. iOS GPU output and lifecycle behavior require Xcode/device validation; Linux builds cannot validate the Apple implementation.
+
+With the pinned Android LibVLC preview, replacing an active Surface through AWindow's track unselect/reselect path can prematurely end video-only media or leave native stop waiting indefinitely. The adapter fully stops the old output **before** detaching its Surface, then restores playback position and paused/playing state on the replacement. Unchanged sizes and unchanged Surfaces skip this work. Actual replacement can briefly rebuffer and restart nonseekable streams. The controller defers requested resizes throughout recording. Each player has its own command lock or serial queue. The Apple FFI bridge expires pending commands after 30 seconds.
+
+The Apple implementation defers playback requests while inactive and clears automatic resume when the caller pauses, stops, or changes media. Its build, GPU output, and application lifecycle behavior remain **pending Xcode and physical-device validation**. Regenerate the example Podfile.lock on macOS before committing it.
+
+## Code generation and validation
+
+Generated files are checked in. They must be regenerated from the schema and header, never hand edited:
+
+```sh
+flutter pub get
+dart run tool/generate_schema.dart
+# Compile the new Kotlin schema before JNIgen inspects its bytecode:
+cd example/android
+./gradlew :vlc_flutter:compileReleaseKotlin
+cd ../..
+dart run tool/pigeon/api_jnigen_config.dart
+dart run ffigen --config tool/ffigen/vlc_bridge.yaml
+dart format lib test pigeons tool example/lib example/integration_test
+flutter analyze
+flutter test
 ```
 
-Don't forget to add network permissions to the `AndroidManifest.xml` to play network resources:
+JNIgen needs an Android SDK, JDK and compiled release classes. FFIgen needs libclang. `dart run pigeon --input pigeons/api.dart` also runs the configured JNI generator once native classes exist. The generator versions are pinned to the versions used by Pigeon 30.0.4's own Native Interop tooling.
 
-```xml
-<uses-permission android:name="android.permission.INTERNET" />
+Run the deterministic native playback test on an Android emulator or iOS simulator:
+
+```sh
+cd example
+flutter test integration_test/playback_test.dart -d <device-id>
 ```
 
-If you need to record video, you may also need the following permissions:(These are dangerous permissions on Android 6.0 and above, so you may also need the [flutter_easy_permission](https://pub.dev/packages/flutter_easy_permission) plugin)
+The fixture is a generated 10-second, 320x180, 15 fps H.264 test pattern. Its generation command is documented in `integration_test/fixtures/README.md`. The test checks native events, decoded pixels, seeking, paused and playing texture resizes, subsequent playback progress, and teardown. Use `flutter drive --driver=test_driver/integration_test.dart --target=integration_test/playback_test.dart -d <device-id>` from `example` to export the validated video screenshots into `build/screenshots`. Real-device profiling is required before making performance claims.
 
-```xml
-<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
-```
+Local verification on 2026-12-10 with Flutter 3.50.2: static analysis, 9 library tests, 1 example widget test, Android API 35 x64 native playback/texture integration, and the ARM32/ARM64 release APK build passed. The emulator used Impeller OpenGLES; these results do not measure Vulkan or physical-device performance. The universal ARM debug build's first-time Flutter engine download failed on this machine's network; the ARM release build used the SDK's already cached official artifacts. Apple builds and runtime checks remain pending.
 
+## References
 
-
-## Example
-
-```dart
-class _MyAppState extends State<MyApp> {
-  VLCController _controller = VLCController();
-
-  @override
-  void initState() {
-    super.initState();
-
-    _controller.onEvent.listen((event) {
-      if(event.type == EventType.PositionChanged){
-        debugPrint("==[${event.positionChanged}]==");
-      }
-    });
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      home: Scaffold(
-        appBar: AppBar(
-          title: const Text('VLCPlayer Plugin example'),
-        ),
-        body: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            AspectRatio(
-              aspectRatio: 16/9,
-              child: VLCVideoWidget(
-                controller: _controller,
-              ),
-            ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: [
-                ElevatedButton(
-                    child: Text("play"),
-                    onPressed: () async {
-                      await _controller.setDataSource(
-                          uri: "rtmp://58.200.131.2:1935/livetv/natlgeo");
-                      _controller.play();
-                    }),
-                ElevatedButton(
-                    child: Text("pause"),
-                    onPressed: () {
-                      _controller.pause();
-                    }),
-                ElevatedButton(
-                    child: Text("stop"),
-                    onPressed: () {
-                      _controller.stop();
-                    }),
-                ElevatedButton(
-                    child: Text("startRecord"),
-                    onPressed: () {
-                      _controller.startRecord("/sdcard/test/");
-                    }),
-
-                ElevatedButton(
-                    child: Text("stopRecord"),
-                    onPressed: () {
-                      _controller.stopRecord();
-                    })
-              ],
-            )
-          ],
-        ),
-      ),
-    );
-  }
-}
-```
+- [Flutter SDK archive](https://docs.flutter.dev/install/archive)
+- [Pigeon Native Interop guide](https://pub.dev/packages/pigeon)
+- [Flutter SurfaceProducer migration](https://docs.flutter.dev/release/breaking-changes/android-surface-plugins)
+- [LibVLC GPU output API](https://videolan.videolan.me/vlc/master/group__libvlc__media__player.html)
+- [Published Android LibVLC 4 preview](https://central.sonatype.com/artifact/org.videolan.android/libvlc-all/4.0.0-eap29)
+- [VLCKit CocoaPods package](https://cocoapods.org/pods/VLCKit)
+- [Apple OpenGL / Metal texture interoperability](https://developer.apple.com/documentation/metal/mixing-metal-and-opengl-rendering-in-a-view)
