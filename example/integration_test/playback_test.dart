@@ -14,8 +14,11 @@ void main() {
   // compositor consume them while async controls (including stop) are awaited.
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
 
+  const stream = String.fromEnvironment('VLC_TEST_RTMPS');
   testWidgets(
-    'direct native calls render, seek, resume and release a local video',
+    stream.isEmpty
+        ? 'direct native calls render, seek, resume and release a local video'
+        : 'RTMPS stream produces decoded frames',
     (tester) async {
       final bytes = await rootBundle.load(
         'integration_test/fixtures/sample.mp4',
@@ -68,7 +71,12 @@ void main() {
         await stateSubscription.cancel();
         await eventSubscription.cancel();
       });
-      await controller.play(path: video.path);
+      if (stream.isEmpty) {
+        await controller.play(path: video.path);
+      } else {
+        expect(Uri.parse(stream).scheme, 'rtmps');
+        await controller.play(uri: stream);
+      }
       try {
         expect(
           await playing.future.timeout(const Duration(seconds: 30)),
@@ -94,6 +102,10 @@ void main() {
       }
       final png = await binding.takeScreenshot('vlc-external-texture');
       await expectVideoPixels(png);
+      if (stream.isNotEmpty) {
+        await controller.stop().timeout(const Duration(seconds: 15));
+        return;
+      }
       expect(await controller.getLength(), inInclusiveRange(9900, 10100));
       expect(await controller.isSeekable(), isTrue);
       final paused = controller.onPlayerState

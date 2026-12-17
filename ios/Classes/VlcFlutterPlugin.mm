@@ -156,6 +156,12 @@ static void SaveSnapshot(VLCExternalTexture *texture, NSString *path) {
     if (uri.length == 0 && path.length == 0) throw std::runtime_error("A media URI or path is required");
     libvlc_media_t *media = uri.length ? libvlc_media_new_location(uri.UTF8String) : libvlc_media_new_path(path.UTF8String);
     if (!media) throw std::runtime_error("LibVLC could not create the media");
+    // The default Matroska demuxer can yield black VP9 frames when a WebM
+    // contains an additional alpha block. Keep explicit caller options last.
+    NSString *file = uri.length ? [NSURL URLWithString:uri].path : path;
+    if ([file.pathExtension.lowercaseString isEqualToString:@"webm"]) {
+        libvlc_media_add_option(media, ":demux=avformat");
+    }
     for (NSString *option in options) libvlc_media_add_option(media, option.UTF8String);
     [texture setMedia:media];
     libvlc_media_release(media);

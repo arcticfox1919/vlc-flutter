@@ -238,9 +238,14 @@ extension VlcMediaControls on VlcPlayerController {
         throw ArgumentError.value(option);
       }
     }
-    final spec = jsonEncode({'uri': uri, 'path': path, 'options': options});
-    final id = await _liveId();
-    _checkSourceChange();
-    await _vlcApi.openMedia(spec, autoplay, id);
+    final mediaOptions = List<String>.of(options);
+    await _openSource(uri, path, (location, file, id) {
+      final spec = jsonEncode({
+        'uri': location,
+        'path': file,
+        'options': mediaOptions,
+      });
+      return _vlcApi.openMedia(spec, autoplay, id);
+    });
   }
 }

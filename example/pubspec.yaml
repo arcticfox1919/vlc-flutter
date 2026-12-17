@@ -65,6 +65,9 @@ dev_dependencies:
 flutter:
   assets:
     - integration_test/fixtures/sample.mp4
+    - integration_test/fixtures/alpha.mp4
+    - integration_test/fixtures/alpha.webm
+    - assets/rtp.sdp
 
   # The following line ensures that the Material Icons font is
   # included with your application, so that you can use the icons in

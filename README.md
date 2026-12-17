@@ -51,6 +51,40 @@ The widget rounds logical dimensions using its own Flutter view's device pixel r
 
 Android applications need the `INTERNET` manifest permission for network playback. Use application-accessible files and recording directories; storage access follows the host application's platform permissions. On iOS, use HTTPS or configure the host application's App Transport Security policy for its required sources.
 
+### Assets and network streams
+
+Declare the file in your app's Flutter assets. The controller copies it to a private temporary file, preserves its extension and removes it on `close()`. For an SDP session the RTP sender must also be running. Referenced files in a playlist are not extracted automatically.
+
+```dart
+await controller.playAsset('assets/rtp.sdp');
+// Alternatively, prepare the asset without starting playback.
+await controller.playAsset('assets/intro.mp4', autoplay: false);
+await controller.play();
+```
+
+For compatibility, `play`, `setDataSource` and `openMedia` also resolve a missing relative file under `assets/` through Flutter's root bundle. Prefer `playAsset` for arbitrary asset keys or a custom `AssetBundle`.
+
+Use `play(uri: 'rtmps://host/live/stream')` for an RTMPS **playback** URL. An ingest URL or publishing key cannot serve as a playback source. The controller connects VLC's RTMP client to a per-source IPv4 loopback listener. Dart establishes the remote TLS connection using the platform trust store and the specified port (443 by default). The RTMP handshake originates from the loopback URL, so servers that require an exact original `tcUrl` may reject playback. Switching sources or closing the controller releases the listener.
+
+Show a spinner while `controller.value.state` is `VlcPlayerState.opening` or `VlcPlayerState.buffering`. Subscribe to `onEvent` for `timeChanged` in milliseconds. If native time events pause for 350 ms during playback, the controller samples the player clock until events resume. Polling stops when paused or when the last subscriber cancels.
+
+### Transparent video
+
+Choose a mode on `VlcPlayerView`. The default is `VlcTransparency.none`. These modes affect the displayed texture only. Recordings and snapshots retain the source or native frame.
+
+* `VlcTransparency.blackKey` removes black and fades near-black pixels. Use this directly with a WebM that decodes against black. It also removes black foreground details.
+* `VlcTransparency.sideBySide` preserves black details and partial opacity on Impeller. The mobile VLC outputs do not reliably expose the WebM alpha plane. Pack a VP9 WebM once with `tool/pack_alpha.sh input.webm output.mp4` using FFmpeg with libvpx and libx264. The script places color and grayscale alpha in the same frame. Use the original video's aspect ratio in Flutter.
+
+```dart
+final view = VlcPlayerView(
+  controller: controller,
+  transparency: VlcTransparency.sideBySide,
+);
+await controller.playAsset('assets/output.mp4');
+```
+
+Android uses software decoding for files with a `.webm` extension to avoid a VLC 4 hardware surface crash. iOS selects the AVFormat demuxer for those files.
+
 ## Migrating from vlcplayer.dart
 
 Import `package:vlc_flutter/vlc_flutter.dart`. Use `VlcPlayerView(controller: controller)` with a `VlcPlayerController`. This is a breaking release. The old entry point and aliases have been removed.
@@ -109,6 +143,7 @@ final savedPath = await controller.stopRecording();
 - `startRecording` waits for native confirmation (10 seconds by default). `stopRecording` waits for the native end event (15 seconds by default) and verifies a nonempty regular file in the requested directory. Both accept a `timeout`. An invalid directory argument throws. Replace `startRecord` and `stopRecord` with `startRecording` and `stopRecording`. Handle failures with `try` and `catch`.
 - Read `recordingState`, `isRecording`, `recordingError` and `lastRecordingPath`, or subscribe to `onRecordingChanged`. The raw `VlcEventType.recordChanged` event may arrive before the file check completes. A nonempty file still needs decoding to verify its contents.
 - Finish recording before switching sources or closing the player. `stop()` finalizes an active recording first. `close()` and `dispose()` release resources immediately and can interrupt recording. A timeout triggers best-effort cleanup.
+- Android confirms start when VLC accepts the request. It watches a separate recording directory for the file writer to close, then moves the nonempty recording into the requested folder. Interrupted captures can leave a partial file in a `vlc-capture-*` subdirectory.
 - Both adapters check storage at startup and every two seconds while recording, reserving 8 MiB for finalization. The check cannot prevent sudden exhaustion. A low-space event marks recording failed while allowing playback to continue.
 - A recording uses the current player input. During recording the widget can change layout while the native texture retains its dimensions. Only the last requested resize is applied after recording. An OS surface loss, background suspension, network failure or player shutdown can still interrupt the stream. Continuous background recording is outside this contract.
 
@@ -154,13 +189,16 @@ Run the deterministic native playback test on an Android emulator or iOS simulat
 cd example
 flutter test integration_test/playback_test.dart -d <device-id>
 flutter test integration_test/recording_test.dart -d <device-id>
+flutter test integration_test/http_playback_test.dart -d <device-id>
+flutter test integration_test/sdp_test.dart -d <device-id>
+flutter test integration_test/transparency_test.dart -d <device-id>
 ```
 
 The fixture is a generated 10-second, 320x180, 15 fps H.264 test pattern with a keyframe every second. See the [fixture instructions](example/integration_test/fixtures/README.md). The playback test checks native events, decoded pixels, seeking, paused and playing texture resizes, subsequent playback progress, and teardown. Use `flutter drive --driver=test_driver/integration_test.dart --target=integration_test/playback_test.dart -d <device-id>` from `example` to export the validated video screenshots into `build/screenshots`. Real-device profiling is required before making performance claims.
 
-On 2026-12-17, Flutter 3.50.2 and Xcode 26.6 passed static analysis, 21 library tests, the example widget test, and both integration tests on the iOS 18.3.1 and 26.5 simulators. The unsigned iOS Release build also succeeded. Physical-device playback and app lifecycle behavior remain unverified.
+The HTTP and SDP tests use local servers. The SDP test requires loopback UDP ports 25002 and 25003. To test RTMPS, run the playback test with `--dart-define=VLC_TEST_RTMPS=<url>` using a trusted, non-secret URL with a moving, colorful test pattern.
 
-Android verification on 2026-12-10 with Flutter 3.50.2 covered API 35 x64 playback and texture integration and the ARM32/ARM64 release APK build. The emulator used Impeller OpenGLES. The universal ARM debug build's first-time Flutter engine download failed on this machine's network. The ARM release build used the SDK's cached official artifacts.
+Build the Android release example with `flutter build apk --release` from `example`. Allow Flutter to regenerate plugin registration for release mode. Using `--no-pub` after integration tests can leave a reference to the debug-only integration test plugin.
 
 ## References
 

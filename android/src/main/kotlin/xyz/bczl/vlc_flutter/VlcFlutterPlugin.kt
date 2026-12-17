@@ -132,6 +132,11 @@ class VlcFlutterPlugin : FlutterPlugin, VLCPlayerApi {
         require(uri.isNotEmpty() || path.isNotEmpty()) { "A media URI or path is required" }
         val media = if (uri.isNotEmpty()) Media(p.libVlc, Uri.parse(uri)) else Media(p.libVlc, path)
         try {
+            // The VLC 4 AImage interop aborts on VP9 WebM frames without a
+            // MediaCodec picture context. Use VLC's software decoder for WebM.
+            if (media.uri.path?.endsWith(".webm", ignoreCase = true) == true) {
+                media.setHWDecoderEnabled(false, false)
+            }
             for (i in 0 until options.length()) media.addOption(options.getString(i))
             p.mediaPlayer.media = media
         } finally {
@@ -268,19 +273,7 @@ class VlcFlutterPlugin : FlutterPlugin, VLCPlayerApi {
     override suspend fun seekFast(milliseconds: Long, textureId: Long) = use(textureId) { it.setTime(milliseconds, true); Unit }
     override suspend fun seekPositionFast(position: Double, textureId: Long) = use(textureId) { it.setPosition(position.toFloat(), true) }
     override suspend fun setRecording(enabled: Boolean, directory: String, textureId: Long) = command(textureId) {
-        val p = player(textureId)
-        val folder = File(directory)
-        val accepted = withContext(Dispatchers.IO) {
-            if (enabled) {
-                require(folder.isAbsolute && folder.isDirectory && folder.canWrite() && folder.usableSpace > RECORD_RESERVE) {
-                    "Recording directory unavailable or low on space"
-                }
-                check(p.mediaPlayer.isPlaying) { "Playback is not running" }
-            }
-            p.mediaPlayer.record(if (enabled) directory else null, enabled)
-        }
-        if (accepted) p.watchStorage(if (enabled) folder else null)
-        accepted
+        player(textureId).record(if (enabled) File(directory) else null)
     }
     override suspend fun snapshot(target: String, textureId: Long) = command(textureId) {
         val p = player(textureId)
@@ -313,7 +306,46 @@ class VlcFlutterPlugin : FlutterPlugin, VLCPlayerApi {
         fun cancelRecovery() { interruptedPlayback = null }
         private var storageJob: Job? = null
 
-        fun watchStorage(folder: File?) {
+        private var recording: RecordingOutput? = null
+
+        suspend fun record(folder: File?): Boolean {
+            if (folder != null) {
+                check(recording == null) { "Recording already active" }
+                val output = RecordingOutput(folder)
+                val accepted = withContext(Dispatchers.IO) {
+                    require(folder.isAbsolute && folder.isDirectory && folder.canWrite() && folder.usableSpace > RECORD_RESERVE) {
+                        "Recording directory unavailable or low on space"
+                    }
+                    check(mediaPlayer.isPlaying) { "Playback is not running" }
+                    var started = false
+                    try {
+                        output.start()
+                        started = mediaPlayer.record(output.staging.path, true)
+                        started
+                    } finally {
+                        if (!started) output.close()
+                    }
+                }
+                if (!accepted) return false
+                recording = output
+                watchStorage(folder)
+                emit(PlayerEvent(type = MediaPlayer.Event.RecordChanged.toLong(), recording = true))
+                return true
+            }
+            val output = recording ?: return false
+            watchStorage(null)
+            recording = null
+            val path = withContext(Dispatchers.IO) {
+                output.use {
+                    if (!mediaPlayer.record(null, false)) return@withContext null
+                    it.publish()
+                }
+            } ?: return false
+            emit(PlayerEvent(type = MediaPlayer.Event.RecordChanged.toLong(), recording = false, recordPath = path))
+            return true
+        }
+
+        private fun watchStorage(folder: File?) {
             storageJob?.cancel()
             storageJob = null
             if (folder == null) return
@@ -325,7 +357,9 @@ class VlcFlutterPlugin : FlutterPlugin, VLCPlayerApi {
                         ensureActive()
                         if (!closed) {
                             emit(PlayerEvent(type = 0x201L, error = "Recording storage unavailable or low"))
-                            withContext(Dispatchers.IO) { mediaPlayer.record(null, false) }
+                            val output = recording
+                            recording = null
+                            withContext(Dispatchers.IO) { output.use { mediaPlayer.record(null, false) } }
                         }
                     }
                     break
@@ -379,7 +413,16 @@ class VlcFlutterPlugin : FlutterPlugin, VLCPlayerApi {
                         MediaPlayer.Event.Opening, MediaPlayer.Event.Playing, MediaPlayer.Event.Paused,
                         MediaPlayer.Event.Stopped, MediaPlayer.Event.EndReached -> return@setEventListener
                 }
-                if (event.type == MediaPlayer.Event.RecordChanged && !event.recording) watchStorage(null)
+                // The adapter confirms start on acceptance and completion on CLOSE_WRITE.
+                if (event.type == MediaPlayer.Event.RecordChanged) return@setEventListener
+                when (event.type) {
+                    MediaPlayer.Event.EndReached, MediaPlayer.Event.EncounteredError,
+                    MediaPlayer.Event.Stopped -> recording?.let { output ->
+                        watchStorage(null)
+                        recording = null
+                        scope.launch(Dispatchers.IO) { output.close() }
+                    }
+                }
                 val kind = event.type.toLong()
                 val e = when (event.type) {
                     MediaPlayer.Event.Buffering -> PlayerEvent(type = kind, buffering = event.buffering.toDouble())
@@ -389,7 +432,6 @@ class VlcFlutterPlugin : FlutterPlugin, VLCPlayerApi {
                     MediaPlayer.Event.Vout -> PlayerEvent(type = kind, voutCount = event.voutCount.toLong())
                     MediaPlayer.Event.SeekableChanged -> PlayerEvent(type = kind, seekable = event.seekable)
                     MediaPlayer.Event.PausableChanged -> PlayerEvent(type = kind, pausable = event.pausable)
-                    MediaPlayer.Event.RecordChanged -> PlayerEvent(type = kind, recording = event.recording, recordPath = event.recordPath)
                     MediaPlayer.Event.ESAdded, MediaPlayer.Event.ESDeleted, MediaPlayer.Event.ESSelected -> PlayerEvent(
                         type = kind, esType = event.esChangedType.toLong(), esId = event.esChangedID.toLong(), trackId = event.esChangedID.toString())
                     MediaPlayer.Event.EncounteredError -> PlayerEvent(type = kind, error = "LibVLC could not play this media")
@@ -520,6 +562,8 @@ class VlcFlutterPlugin : FlutterPlugin, VLCPlayerApi {
             if (mediaPlayer.vlcVout.areViewsAttached()) mediaPlayer.vlcVout.detachViews()
             boundSurface = null
             withContext(NonCancellable + Dispatchers.IO) {
+                recording?.close()
+                recording = null
                 mediaPlayer.release()
                 libVlc.release()
             }

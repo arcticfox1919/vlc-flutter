@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:vlc_flutter/vlc_flutter.dart';
 
@@ -26,14 +25,10 @@ class _MyAppState extends State<MyApp> {
     if (widget.controller == null) unawaited(_run(_load));
   }
 
-  Future<void> _load() async {
-    final data = await rootBundle.load('integration_test/fixtures/sample.mp4');
-    final directory = await Directory.systemTemp.createTemp('vlc_example_');
-    final file = await File('${directory.path}/sample.mp4').writeAsBytes(
-      data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
-    );
-    await _controller.setDataSource(path: file.path);
-  }
+  Future<void> _load() => _controller.playAsset(
+    'integration_test/fixtures/sample.mp4',
+    autoplay: false,
+  );
 
   Future<void> _run(Future<void> Function() action) async {
     try {

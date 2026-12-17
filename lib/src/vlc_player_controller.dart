@@ -31,6 +31,9 @@ class VlcPlayerController extends ChangeNotifier
   late final Future<int> _creation;
   Future<void>? _closing;
   int _textureId = -1;
+  final _assets = _AssetFiles();
+  _RtmpsRelay? _relay;
+  int _sourceRevision = 0;
   int _unmutedVolume = 100;
   Future<int> _liveId() async {
     final id = await _creation;
@@ -50,7 +53,56 @@ class VlcPlayerController extends ChangeNotifier
   int _bufferWidth = 0;
   int _bufferHeight = 0;
   final _stateStreamController = StreamController<VlcPlayerState>.broadcast();
-  final _eventStreamController = StreamController<VlcPlayerEvent>.broadcast();
+  late final _eventStreamController =
+      StreamController<VlcPlayerEvent>.broadcast(
+        onListen: _scheduleProgress,
+        onCancel: _cancelProgress,
+      );
+  Timer? _progressTimer;
+
+  void _cancelProgress() {
+    _progressTimer?.cancel();
+    _progressTimer = null;
+  }
+
+  // LibVLC can stop sending position callbacks after the initial HTTP
+  // buffer. Native events take precedence, including during a clock read.
+  void _scheduleProgress() {
+    _cancelProgress();
+    if (_isNeedDisposed ||
+        _playbackState != VlcPlayerState.playing ||
+        !_eventStreamController.hasListener) {
+      return;
+    }
+    late final Timer timer;
+    timer = Timer(const Duration(milliseconds: 350), () async {
+      try {
+        final time = await _vlcApi.getTime(_textureId);
+        if (_progressTimer != timer || time < 0) return;
+        _eventStreamController.add(
+          VlcPlayerEvent._fromNative(
+            PlayerEvent(type: VlcNativeEventType.timeChanged, time: time),
+          ),
+        );
+        final position = await _vlcApi.getPosition(_textureId);
+        if (_progressTimer == timer && position >= 0 && position <= 1) {
+          _eventStreamController.add(
+            VlcPlayerEvent._fromNative(
+              PlayerEvent(
+                type: VlcNativeEventType.positionChanged,
+                position: position,
+              ),
+            ),
+          );
+        }
+      } on Exception {
+        // Native playback errors are reported by the player event stream.
+      } finally {
+        if (_progressTimer == timer) _scheduleProgress();
+      }
+    });
+    _progressTimer = timer;
+  }
 
   Future<int> _create(List<String> args) async {
     final id = await _vlcApi.create(args);
@@ -95,6 +147,9 @@ class VlcPlayerController extends ChangeNotifier
     if (state != null) {
       _playbackState = state;
       _changeState(state);
+    }
+    if (state != null || event.type == VlcNativeEventType.timeChanged) {
+      _scheduleProgress();
     }
     if (event.type == VlcNativeEventType.buffering) {
       if ((event.buffering ?? 100) < 100 &&
@@ -151,6 +206,7 @@ class VlcPlayerController extends ChangeNotifier
   void dispose() {
     if (_isNeedDisposed) return;
     _isNeedDisposed = true;
+    _cancelProgress();
     _deferredSize = null;
     if (_recordingBusy) _recordFailure(StateError('Player closed'));
     unawaited(_recordStates.close());
@@ -184,30 +240,67 @@ class VlcPlayerController extends ChangeNotifier
         return;
       }
       detachPlayerEvents(id);
-      await _vlcApi.dispose(id);
+      try {
+        await _relay?.close();
+      } finally {
+        await _vlcApi.dispose(id);
+      }
     } finally {
       unawaited(_stateStreamController.close());
       unawaited(_eventStreamController.close());
+      await _assets.close();
     }
   }
 
-  ///
-  /// Setting the data source
-  ///
-  /// [uri] and [path]
-  ///
-  /// see [play] method
-  ///
-  Future<void> setDataSource({String uri = '', String path = ''}) async {
-    if (uri.isEmpty && path.isEmpty) {
-      throw ArgumentError('A media URI or path is required.');
-    }
-    await _ensureInitialized();
-    if (_isNeedDisposed) return;
+  /// Opens a Flutter asset using a private file retained until [close].
+  Future<void> playAsset(
+    String key, {
+    AssetBundle? bundle,
+    bool autoplay = true,
+  }) => _openSource(
+    '',
+    key,
+    autoplay ? _vlcApi.play : _vlcApi.setDataSource,
+    bundle: bundle ?? rootBundle,
+  );
+
+  Future<void> _openSource(
+    String uri,
+    String path,
+    Future<void> Function(String, String, int) submit, {
+    AssetBundle? bundle,
+  }) async {
     _validateSource(uri, path);
     _checkSourceChange();
-    await _vlcApi.setDataSource(uri, path, _textureId);
+    final revision = ++_sourceRevision;
+    final id = await _liveId();
+    if (bundle != null ||
+        (path.startsWith('assets/') && !await File(path).exists())) {
+      path = await _assets.resolve(path, bundle ?? rootBundle);
+    }
+    _RtmpsRelay? next;
+    if (uri.toLowerCase().startsWith('rtmps:')) {
+      next = await _RtmpsRelay.bind(Uri.parse(uri));
+      uri = next.location;
+    }
+    try {
+      if (_isNeedDisposed || revision != _sourceRevision) return;
+      _checkSourceChange();
+      _cancelProgress();
+      await submit(uri, path, id);
+      if (_isNeedDisposed || revision != _sourceRevision) return;
+      final previous = _relay;
+      _relay = next;
+      next = null;
+      await previous?.close();
+    } finally {
+      await next?.close();
+    }
   }
+
+  /// Set a URI, local file or bundled assets/ path without starting playback.
+  Future<void> setDataSource({String uri = '', String path = ''}) =>
+      _openSource(uri, path, _vlcApi.setDataSource);
 
   ///
   /// Play the media
@@ -216,13 +309,11 @@ class VlcPlayerController extends ChangeNotifier
   /// [path] Path of the media file to play
   ///
   Future<void> play({String uri = '', String path = ''}) async {
-    await _ensureInitialized();
-    if (_isNeedDisposed) return;
     if (uri.isNotEmpty || path.isNotEmpty) {
-      _validateSource(uri, path);
-      _checkSourceChange();
+      return _openSource(uri, path, _vlcApi.play);
     }
-    await _vlcApi.play(uri, path, _textureId);
+    await _ensureInitialized();
+    if (!_isNeedDisposed) await _vlcApi.play('', '', _textureId);
   }
 
   ///
@@ -252,6 +343,7 @@ class VlcPlayerController extends ChangeNotifier
   /// Stops the playing media
   ///
   Future<void> stop() async {
+    _sourceRevision++;
     await _ensureInitialized();
     if (_isNeedDisposed) return;
     if (isRecording) await stopRecording();

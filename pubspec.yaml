@@ -23,6 +23,8 @@ dev_dependencies:
   jnigen: 1.1.1
 
 flutter:
+  shaders:
+    - shaders/vlc_alpha.frag
   plugin:
     platforms:
       android:
