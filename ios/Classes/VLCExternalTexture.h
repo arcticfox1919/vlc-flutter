@@ -5,8 +5,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// LibVLC GLES output -> IOSurface CVPixelBuffer -> Flutter Metal texture.
-/// No CPU pixel callback, base-address mapping, or GPU readback is used.
+/// Flutter imports IOSurface-backed buffers with Metal. Devices use LibVLC
+/// GLES output, while the simulator gets BGRA frames from LibVLC in memory.
 @interface VLCExternalTexture : NSObject <FlutterTexture>
 @property(nonatomic, readonly) libvlc_media_player_t *player;
 @property(nonatomic) int64_t textureId;

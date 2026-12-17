@@ -182,7 +182,7 @@ static void SaveSnapshot(VLCExternalTexture *texture, NSString *path) {
                         if (![options isKindOfClass:NSArray.class]) throw std::runtime_error("Invalid LibVLC options");
                         for (id option in options) if (![option isKindOfClass:NSString.class]) throw std::runtime_error("Invalid LibVLC option");
                         VLCExternalTexture *created = [[VLCExternalTexture alloc] initWithOptions:options registry:self->_registrar.textures reply:reply];
-                        if (!created) throw std::runtime_error("LibVLC GLES texture initialization failed");
+                        if (!created) throw std::runtime_error("LibVLC texture initialization failed");
                         __block int64_t id = -1;
                         dispatch_sync(dispatch_get_main_queue(), ^{
                             if (!self->_detached.load()) {

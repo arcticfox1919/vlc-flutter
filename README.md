@@ -117,15 +117,16 @@ Run the device recording test from `example` with `flutter test integration_test
 ## Native calls and video buffers
 
 - **Android:** Pigeon Native Interop and JNIgen bind the Kotlin host directly. Generated Flutter API callbacks deliver events. LibVLC renders to Flutter's `SurfaceProducer`, which uses ImageReader / HardwareBuffer on supported Android devices. A replacement Surface is requested when ImageReader dimensions change. VLC owns native crop/scale/subtitle composition; this can add a GPU pass before the Flutter import.
-- **iOS:** ffigen generates bindings to a small C control ABI. `NativeCallable.listener` delivers replies and events. The published VLCKit framework supplies the LibVLC C symbols directly. LibVLC's GLES output callbacks render into IOSurface-backed BGRA CVPixelBuffers; Flutter imports them as Metal textures.
+- **iOS** uses ffigen bindings to a small C control ABI. `NativeCallable.listener` delivers replies and events. VLCKit provides the LibVLC symbols. On physical devices, LibVLC's GLES output callbacks render into IOSurface-backed BGRA pixel buffers that Flutter imports as Metal textures.
+- **iOS Simulator** uses LibVLC memory callbacks because the simulator's software GLES renderer rejects IOSurface textures with Core Video error `-6683`. Core Image scales the decoded BGRA frame into a Metal-compatible buffer and can redraw the last frame during a paused resize. This path copies pixels on the CPU and is compiled only for the simulator.
 
-Video frames stay native. The Apple renderer uses a bounded pixel buffer pool, retains published buffers, drops frames under consumer backpressure, and coalesces frame notifications. It does not use `libvlc_video_set_callbacks`, `glReadPixels`, or CPU pixel-buffer locking. The handoff still requires a GPU render/conversion pass and `glFinish`, because Flutter's public pixel-buffer texture API does not accept a GLES fence. This is an SDR BGRA path; HDR passthrough is not implemented.
+Video frames stay native. Both iOS renderers bound the pixel buffer pool, retain published buffers, drop frames under consumer backpressure, and coalesce frame notifications. On a physical device the plugin avoids CPU pixel copies. The handoff still requires a GPU render/conversion pass and `glFinish` because Flutter's public pixel-buffer texture API does not accept a GLES fence. Both paths output SDR BGRA without HDR passthrough.
 
 Device codecs and drivers can introduce additional transfers. Older Android versions and unsupported HardwareBuffer configurations use Flutter's SurfaceTexture fallback. “No CPU pixel copy in this plugin” is not a guarantee of end-to-end zero-copy or a measured performance result. iOS GPU output and lifecycle behavior require Xcode/device validation; Linux builds cannot validate the Apple implementation.
 
 With the pinned Android LibVLC preview, replacing an active Surface through AWindow's track unselect/reselect path can prematurely end video-only media or leave native stop waiting indefinitely. The adapter fully stops the old output **before** detaching its Surface, then restores playback position and paused/playing state on the replacement. Unchanged sizes and unchanged Surfaces skip this work. Actual replacement can briefly rebuffer and restart nonseekable streams. The controller defers requested resizes throughout recording. Each player has its own command lock or serial queue. The Apple FFI bridge expires pending commands after 30 seconds.
 
-The Apple implementation defers playback requests while inactive and clears automatic resume when the caller pauses, stops, or changes media. Its build, GPU output, and application lifecycle behavior remain **pending Xcode and physical-device validation**. Regenerate the example Podfile.lock on macOS before committing it.
+The iOS implementation defers playback requests while inactive and clears automatic resume when the caller pauses, stops, or changes media. Validate GPU output and application lifecycle behavior on a physical device.
 
 ## Code generation and validation
 
@@ -152,11 +153,14 @@ Run the deterministic native playback test on an Android emulator or iOS simulat
 ```sh
 cd example
 flutter test integration_test/playback_test.dart -d <device-id>
+flutter test integration_test/recording_test.dart -d <device-id>
 ```
 
-The fixture is a generated 10-second, 320x180, 15 fps H.264 test pattern. Its generation command is documented in `integration_test/fixtures/README.md`. The test checks native events, decoded pixels, seeking, paused and playing texture resizes, subsequent playback progress, and teardown. Use `flutter drive --driver=test_driver/integration_test.dart --target=integration_test/playback_test.dart -d <device-id>` from `example` to export the validated video screenshots into `build/screenshots`. Real-device profiling is required before making performance claims.
+The fixture is a generated 10-second, 320x180, 15 fps H.264 test pattern with a keyframe every second. See the [fixture instructions](example/integration_test/fixtures/README.md). The playback test checks native events, decoded pixels, seeking, paused and playing texture resizes, subsequent playback progress, and teardown. Use `flutter drive --driver=test_driver/integration_test.dart --target=integration_test/playback_test.dart -d <device-id>` from `example` to export the validated video screenshots into `build/screenshots`. Real-device profiling is required before making performance claims.
 
-Local verification on 2026-12-10 with Flutter 3.50.2: static analysis, 9 library tests, 1 example widget test, Android API 35 x64 native playback/texture integration, and the ARM32/ARM64 release APK build passed. The emulator used Impeller OpenGLES; these results do not measure Vulkan or physical-device performance. The universal ARM debug build's first-time Flutter engine download failed on this machine's network; the ARM release build used the SDK's already cached official artifacts. Apple builds and runtime checks remain pending.
+On 2026-12-17, Flutter 3.50.2 and Xcode 26.6 passed static analysis, 21 library tests, the example widget test, and both integration tests on the iOS 18.3.1 and 26.5 simulators. The unsigned iOS Release build also succeeded. Physical-device playback and app lifecycle behavior remain unverified.
+
+Android verification on 2026-12-10 with Flutter 3.50.2 covered API 35 x64 playback and texture integration and the ARM32/ARM64 release APK build. The emulator used Impeller OpenGLES. The universal ARM debug build's first-time Flutter engine download failed on this machine's network. The ARM release build used the SDK's cached official artifacts.
 
 ## References
 

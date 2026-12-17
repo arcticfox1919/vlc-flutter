@@ -15,6 +15,7 @@ Pod::Spec.new do |s|
   s.requires_arc = true
   s.frameworks = 'CoreImage', 'CoreVideo', 'OpenGLES', 'IOSurface', 'Metal', 'QuartzCore'
   s.pod_target_xcconfig = {
+    'HEADER_SEARCH_PATHS' => '$(inherited) "$(PODS_XCFRAMEWORKS_BUILD_DIR)/VLCKit/VLCKit.framework/Headers"',
     'DEFINES_MODULE' => 'YES',
     'CLANG_CXX_LANGUAGE_STANDARD' => 'c++17',
     'GCC_ENABLE_CPP_EXCEPTIONS' => 'YES',

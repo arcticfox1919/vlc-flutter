@@ -1,16 +1,35 @@
 #import "VLCExternalTexture.h"
 #import <CoreVideo/CoreVideo.h>
 #import <QuartzCore/QuartzCore.h>
+#import <TargetConditionals.h>
+#if TARGET_OS_SIMULATOR
+#import <CoreImage/CoreImage.h>
+#else
 #import <OpenGLES/EAGL.h>
 #import <OpenGLES/ES2/gl.h>
 #import <OpenGLES/ES2/glext.h>
 #import <dlfcn.h>
+#endif
 #include <atomic>
 #include <mutex>
+#include <new>
 #include <vector>
 
 namespace {
 constexpr unsigned kPoolLimit = 4;
+bool ValidSize(unsigned width, unsigned height) {
+    return width && height && width <= 16384 && height <= 16384 && (uint64_t)width * height <= 16777216;
+}
+#if TARGET_OS_SIMULATOR
+// One aligned write plane per LibVLC format. The display callback takes a
+// snapshot before this plane is reused, including when playback is paused.
+struct SimulatorPicture {
+    __unsafe_unretained VLCExternalTexture *owner;
+    unsigned width, height, pitch;
+    void *pixels;
+    ~SimulatorPicture() { free(pixels); }
+};
+#else
 // Some LibVLC snapshots invoke swap/cleanup outside makeCurrent. Keep the
 // adapter correct for either callback ordering and preserve the caller's context.
 class ScopedCurrent {
@@ -22,6 +41,7 @@ public:
     ~ScopedCurrent() { if (ready) [EAGLContext setCurrentContext:previous]; }
     explicit operator bool() const { return ready; }
 };
+#endif
 int PublicState(libvlc_state_t state) {
     switch (state) {
         case libvlc_Opening: return 1;
@@ -42,21 +62,28 @@ int PublicState(libvlc_state_t state) {
     __weak NSObject<FlutterTextureRegistry> *_registry;
     std::atomic<int64_t> _textureId;
     VlcReply _reply;
-    EAGLContext *_context;
-    CVOpenGLESTextureCacheRef _cache;
     CVPixelBufferPoolRef _pool;
     NSDictionary *_poolAux;
+    CVPixelBufferRef _frontBuffer;
+#if TARGET_OS_SIMULATOR
+    CIContext *_imageContext;
+    CIImage *_lastImage;
+#else
+    EAGLContext *_context;
+    CVOpenGLESTextureCacheRef _cache;
     CVPixelBufferRef _renderBuffer;
     CVOpenGLESTextureRef _renderTexture;
-    CVPixelBufferRef _frontBuffer;
     GLuint _framebuffer;
     GLuint _discardBuffer;
     bool _discardAllocated;
+    std::mutex _windowMutex;
+    libvlc_video_output_resize_cb _resize;
+    void *_resizeOpaque;
+#endif
     unsigned _width, _height;
-    std::recursive_mutex _glMutex;
+    std::recursive_mutex _renderMutex;
     std::mutex _frontMutex;
     std::mutex _eventMutex;
-    std::mutex _windowMutex;
     std::mutex _lifecycleMutex;
     unsigned _requestedWidth, _requestedHeight;
     std::atomic<bool> _active;
@@ -65,26 +92,62 @@ int PublicState(libvlc_state_t state) {
     std::mutex _callbackMutex;
     std::atomic<bool> _notificationPending;
     bool _background;
-    bool _suspended; // Protected by _lifecycleMutex; GL callbacks use _background.
+    bool _suspended; // Protected by _lifecycleMutex; render callbacks use _background.
     bool _resume;
     CFTimeInterval _lastPosition, _lastBuffering;
     libvlc_time_t _pendingTime;
     double _pendingPosition;
     bool _hasPosition;
-    libvlc_video_output_resize_cb _resize;
-    void *_resizeOpaque;
 }
 - (void)sendType:(int)type integer:(int64_t)value integer2:(int64_t)value2 real:(double)real text:(const char * _Nullable)text;
+- (void)flushPosition;
+- (void)publishBuffer:(CVPixelBufferRef)buffer;
+#if TARGET_OS_SIMULATOR
+- (void)displayPicture:(const SimulatorPicture *)picture;
+#else
 - (bool)makeCurrent:(bool)enter;
 - (bool)configure:(const libvlc_video_render_cfg_t *)cfg output:(libvlc_video_output_cfg_t *)out;
 - (void)cleanupGL;
 - (void)swap;
 - (void)bindTarget;
-- (void)flushPosition;
 - (void)setResize:(libvlc_video_output_resize_cb)resize opaque:(void *)opaque;
+#endif
 @end
 
 static VLCExternalTexture *Texture(void *opaque) { return (__bridge VLCExternalTexture *)opaque; }
+#if TARGET_OS_SIMULATOR
+static unsigned SetupPicture(void **opaque, char *chroma, unsigned *width, unsigned *height,
+                             unsigned *pitches, unsigned *lines) {
+    VLCExternalTexture *owner = Texture(*opaque);
+    if (ValidSize(*width, *height)) {
+        unsigned pitch = (*width * 4 + 31) & ~31u;
+        unsigned rows = (*height + 31) & ~31u;
+        auto *picture = new (std::nothrow) SimulatorPicture{owner, *width, *height, pitch, nullptr};
+        if (picture && posix_memalign(&picture->pixels, 32, (size_t)pitch * rows) == 0) {
+            memcpy(chroma, "BGRA", 4);
+            *pitches = pitch;
+            *lines = rows;
+            *opaque = picture;
+            return 1;
+        }
+        delete picture;
+    }
+    [owner sendType:0x10a integer:0 integer2:0 real:0 text:"Cannot allocate simulator video frame"];
+    return 0;
+}
+static void CleanupPicture(void *opaque) { delete static_cast<SimulatorPicture *>(opaque); }
+static void *LockPicture(void *opaque, void **planes) {
+    auto *picture = static_cast<SimulatorPicture *>(opaque);
+    *planes = picture->pixels;
+    return picture;
+}
+static void DisplayPicture(void *, void *id) {
+    @autoreleasepool {
+        auto *picture = static_cast<SimulatorPicture *>(id);
+        [picture->owner displayPicture:picture];
+    }
+}
+#else
 static bool Setup(void **opaque, const libvlc_video_setup_device_cfg_t *, libvlc_video_setup_device_info_t *) {
     @autoreleasepool { return Texture(*opaque) != nil; }
 }
@@ -100,6 +163,7 @@ static void Window(void *p, libvlc_video_output_resize_cb resize,
 }
 static void Swap(void *opaque) { @autoreleasepool { [Texture(opaque) swap]; } }
 static void *GetProc(void *, const char *name) { return dlsym(RTLD_DEFAULT, name); }
+#endif
 
 @implementation VLCExternalTexture
 - (int64_t)textureId { return _textureId.load(); }
@@ -117,9 +181,14 @@ static void *GetProc(void *, const char *name) { return dlsym(RTLD_DEFAULT, name
     _poolAux = @{(id)kCVPixelBufferPoolAllocationThresholdKey: @(kPoolLimit)};
     _notificationPending = false;
     _textureId = -1;
+#if TARGET_OS_SIMULATOR
+    _imageContext = [CIContext contextWithOptions:@{kCIContextCacheIntermediates: @NO}];
+    if (!_imageContext) return nil;
+#else
     _requestedWidth = _requestedHeight = 1;
     _context = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];
     if (!_context) return nil;
+#endif
     std::vector<const char *> args;
     for (NSString *option in options) args.push_back(option.UTF8String);
     _vlc = libvlc_new((int)args.size(), args.data());
@@ -192,11 +261,18 @@ static void *GetProc(void *, const char *name) { return dlsym(RTLD_DEFAULT, name
         [Texture(p) sendType:0x116 integer:type integer2:0 real:0 text:id];
     };
     _player = libvlc_media_player_new(_vlc, &_callbacks, (__bridge void *)self);
+#if TARGET_OS_SIMULATOR
+    if (!_player) { [self close]; return nil; }
+    // Apple's software GLES renderer cannot bind IOSurface pixel buffers.
+    libvlc_video_set_callbacks(_player, LockPicture, nullptr, DisplayPicture, (__bridge void *)self);
+    libvlc_video_set_format_callbacks(_player, SetupPicture, CleanupPicture);
+#else
     if (!_player || !libvlc_video_set_output_callbacks(_player, libvlc_video_engine_gles2,
         Setup, Cleanup, Window, Configure, Swap, Current, GetProc, nullptr, nullptr, (__bridge void *)self)) {
         [self close];
         return nil;
     }
+#endif
     // GLES rendering must be quiescent before iOS suspends the application.
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(background:) name:UIApplicationWillResignActiveNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(foreground:) name:UIApplicationDidBecomeActiveNotification object:nil];
@@ -250,15 +326,118 @@ static void *GetProc(void *, const char *name) { return dlsym(RTLD_DEFAULT, name
     [self sendType:0x10c integer:0 integer2:0 real:_pendingPosition text:nullptr];
 }
 
+- (bool)createPool {
+    NSDictionary *attributes = @{
+        (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
+        (id)kCVPixelBufferWidthKey: @(_width), (id)kCVPixelBufferHeightKey: @(_height),
+        (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+#if !TARGET_OS_SIMULATOR
+        (id)kCVPixelBufferOpenGLESCompatibilityKey: @YES,
+#endif
+        (id)kCVPixelBufferMetalCompatibilityKey: @YES,
+    };
+    return CVPixelBufferPoolCreate(kCFAllocatorDefault, nullptr, (__bridge CFDictionaryRef)attributes, &_pool) == kCVReturnSuccess;
+}
+
+- (void)publishBuffer:(CVPixelBufferRef)buffer {
+    {
+        std::lock_guard<std::mutex> frontLock(_frontMutex);
+        if (_frontBuffer) CVPixelBufferRelease(_frontBuffer);
+        _frontBuffer = CVPixelBufferRetain(buffer);
+    }
+    if (!_notificationPending.exchange(true)) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_notificationPending = false;
+            if (self->_active.load() && self->_textureId >= 0) [self->_registry textureFrameAvailable:self->_textureId];
+        });
+    }
+}
+
+- (CVPixelBufferRef)copyPixelBuffer {
+    std::lock_guard<std::mutex> lock(_frontMutex);
+    return _frontBuffer ? CVPixelBufferRetain(_frontBuffer) : nullptr;
+}
+
+#if TARGET_OS_SIMULATOR
+// Keep the last decoded image independent of the LibVLC write plane so a
+// paused resize can redraw without restarting playback or recording.
+- (void)renderSimulatorImage {
+    if (!_active.load() || _background || !_lastImage) return;
+    CGSize source = _lastImage.extent.size;
+    unsigned width = _requestedWidth ?: (unsigned)source.width;
+    unsigned height = _requestedHeight ?: (unsigned)source.height;
+    bool resized = !_pool || _width != width || _height != height;
+    if (resized) {
+        if (_pool) { CVPixelBufferPoolRelease(_pool); _pool = nullptr; }
+        _width = width;
+        _height = height;
+        if (![self createPool]) {
+            _state = 7;
+            [self sendType:0x10a integer:0 integer2:0 real:0 text:"Cannot create simulator buffer pool"];
+            return;
+        }
+    }
+
+    CVPixelBufferRef buffer = nullptr;
+    CVReturn status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+        kCFAllocatorDefault, _pool, (__bridge CFDictionaryRef)_poolAux, &buffer);
+    if (status == kCVReturnWouldExceedAllocationThreshold) return;
+    if (status != kCVReturnSuccess) {
+        _state = 7;
+        [self sendType:0x10a integer:0 integer2:0 real:0 text:"Cannot allocate simulator texture"];
+        return;
+    }
+
+    CGFloat aspect = source.width / source.height;
+    if (_scaleMode == 2) aspect = (CGFloat)width / height;
+    if (_scaleMode == 3) aspect = 16.0 / 9.0;
+    if (_scaleMode == 4) aspect = 4.0 / 3.0;
+    CGFloat h = _scaleMode == 1 ? MAX(width / aspect, height) : MIN(width / aspect, height);
+    if (_scaleMode == 5) h = source.height;
+    CGFloat w = h * aspect;
+    CGAffineTransform transform = CGAffineTransformMake(w / source.width, 0, 0, h / source.height,
+                                                        (width - w) / 2, (height - h) / 2);
+    CIImage *image = [_lastImage imageByApplyingTransform:transform];
+    CIImage *background = [CIImage imageWithColor:CIColor.blackColor];
+    CIImage *output = [[image imageByCompositingOverImage:background] imageByCroppingToRect:CGRectMake(0, 0, width, height)];
+    [_imageContext render:output toCVPixelBuffer:buffer];
+    [self publishBuffer:buffer];
+    CVPixelBufferRelease(buffer);
+    if (resized) [self sendType:0x200 integer:width integer2:height real:0 text:nullptr];
+}
+
+- (void)displayPicture:(const SimulatorPicture *)picture {
+    std::lock_guard<std::recursive_mutex> lock(_renderMutex);
+    if (!_active.load() || _background) return;
+    NSData *pixels = [NSData dataWithBytes:picture->pixels length:(size_t)picture->pitch * picture->height];
+    _lastImage = [CIImage imageWithBitmapData:pixels bytesPerRow:picture->pitch
+                                        size:CGSizeMake(picture->width, picture->height)
+                                      format:kCIFormatBGRA8 colorSpace:nil];
+    [self renderSimulatorImage];
+}
+
+- (void)setWidth:(unsigned)width height:(unsigned)height {
+    std::lock_guard<std::recursive_mutex> lock(_renderMutex);
+    _requestedWidth = width;
+    _requestedHeight = height;
+    [self renderSimulatorImage];
+}
+
+- (void)setScaleMode:(NSInteger)mode {
+    std::lock_guard<std::recursive_mutex> lock(_renderMutex);
+    _scaleMode = mode;
+    [self renderSimulatorImage];
+}
+#else
 - (bool)makeCurrent:(bool)enter {
     if (!enter) {
         [EAGLContext setCurrentContext:nil];
-        _glMutex.unlock();
+        _renderMutex.unlock();
         return true;
     }
-    _glMutex.lock();
+    _renderMutex.lock();
     if (!_active.load() || _background || ![EAGLContext setCurrentContext:_context]) {
-        _glMutex.unlock();
+        _renderMutex.unlock();
         return false;
     }
     if (_framebuffer) [self bindTarget];
@@ -305,23 +484,15 @@ static void *GetProc(void *, const char *name) { return dlsym(RTLD_DEFAULT, name
 }
 
 - (bool)configure:(const libvlc_video_render_cfg_t *)cfg output:(libvlc_video_output_cfg_t *)out {
-    std::lock_guard<std::recursive_mutex> lock(_glMutex);
+    std::lock_guard<std::recursive_mutex> lock(_renderMutex);
     if (!_active.load() || _background) return false;
     ScopedCurrent current(_context);
     if (!current) return false;
-    if (!cfg->width || !cfg->height || cfg->width > 16384 || cfg->height > 16384 || (uint64_t)cfg->width * cfg->height > 16777216) return false;
+    if (!ValidSize(cfg->width, cfg->height)) return false;
     [self cleanupGL];
     [EAGLContext setCurrentContext:_context];
     _width = cfg->width; _height = cfg->height;
-    NSDictionary *attributes = @{
-        (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
-        (id)kCVPixelBufferWidthKey: @(_width), (id)kCVPixelBufferHeightKey: @(_height),
-        (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
-        (id)kCVPixelBufferOpenGLESCompatibilityKey: @YES,
-        (id)kCVPixelBufferMetalCompatibilityKey: @YES,
-    };
-    CVReturn result = CVPixelBufferPoolCreate(kCFAllocatorDefault, nullptr, (__bridge CFDictionaryRef)attributes, &_pool);
-    if (result != kCVReturnSuccess) return false;
+    if (![self createPool]) return false;
     if (CVOpenGLESTextureCacheCreate(kCFAllocatorDefault, nullptr, _context, nullptr, &_cache) != kCVReturnSuccess) return false;
     glGenFramebuffers(1, &_framebuffer);
     glGenRenderbuffers(1, &_discardBuffer);
@@ -348,31 +519,16 @@ static void *GetProc(void *, const char *name) { return dlsym(RTLD_DEFAULT, name
 }
 
 - (void)swap {
-    std::lock_guard<std::recursive_mutex> lock(_glMutex);
+    std::lock_guard<std::recursive_mutex> lock(_renderMutex);
     if (!_active.load() || _background || !_renderBuffer) return;
     ScopedCurrent current(_context);
     if (!current) return;
     // Flutter consumes the IOSurface on a different Metal device/queue. Its
     // public texture API accepts no GLES fence, so complete writes before handoff.
     glFinish();
-    {
-        std::lock_guard<std::mutex> frontLock(_frontMutex);
-        if (_frontBuffer) CVPixelBufferRelease(_frontBuffer);
-        _frontBuffer = CVPixelBufferRetain(_renderBuffer);
-    }
+    [self publishBuffer:_renderBuffer];
     [self releaseTarget];
     [self bindTarget];
-    if (!_notificationPending.exchange(true)) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            self->_notificationPending = false;
-            if (self->_active.load() && self->_textureId >= 0) [self->_registry textureFrameAvailable:self->_textureId];
-        });
-    }
-}
-
-- (CVPixelBufferRef)copyPixelBuffer {
-    std::lock_guard<std::mutex> lock(_frontMutex);
-    return _frontBuffer ? CVPixelBufferRetain(_frontBuffer) : nullptr;
 }
 
 - (void)setWidth:(unsigned)width height:(unsigned)height {
@@ -388,7 +544,7 @@ static void *GetProc(void *, const char *name) { return dlsym(RTLD_DEFAULT, name
 }
 
 - (void)cleanupGL {
-    std::lock_guard<std::recursive_mutex> lock(_glMutex);
+    std::lock_guard<std::recursive_mutex> lock(_renderMutex);
     if (!_context) return;
     ScopedCurrent current(_context);
     if (!current) return;
@@ -406,22 +562,26 @@ static void *GetProc(void *, const char *name) { return dlsym(RTLD_DEFAULT, name
     if (_pool) { CVPixelBufferPoolRelease(_pool); _pool = nullptr; }
 }
 
+#endif
+
 - (void)background:(NSNotification *)note {
     std::lock_guard<std::mutex> lifecycle(_lifecycleMutex);
     if (_suspended || _closed.load()) return;
     _suspended = true;
     _resume = _player && (libvlc_media_player_is_playing(_player) || _state.load() == 1);
     if (_player) libvlc_media_player_set_pause(_player, true);
-    std::lock_guard<std::recursive_mutex> lock(_glMutex);
+    std::lock_guard<std::recursive_mutex> lock(_renderMutex);
     _background = true;
+#if !TARGET_OS_SIMULATOR
     ScopedCurrent current(_context);
     if (current) glFinish();
+#endif
 }
 - (void)foreground:(NSNotification *)note {
     std::lock_guard<std::mutex> lifecycle(_lifecycleMutex);
     if (!_suspended || _closed.load()) return;
     _suspended = false;
-    { std::lock_guard<std::recursive_mutex> lock(_glMutex); _background = false; }
+    { std::lock_guard<std::recursive_mutex> lock(_renderMutex); _background = false; }
     // play also handles a request deferred before a native output was started.
     if (_player && _resume) {
         if (libvlc_media_player_play(_player) < 0) {
@@ -471,7 +631,12 @@ static void *GetProc(void *, const char *name) { return dlsym(RTLD_DEFAULT, name
         libvlc_media_player_release(_player); // joins video callbacks before freeing their opaque object
         _player = nullptr;
     }
+#if TARGET_OS_SIMULATOR
+    _lastImage = nil;
+    if (_pool) { CVPixelBufferPoolRelease(_pool); _pool = nullptr; }
+#else
     [self cleanupGL];
+#endif
     {
         std::lock_guard<std::mutex> lock(_frontMutex);
         if (_frontBuffer) { CVPixelBufferRelease(_frontBuffer); _frontBuffer = nullptr; }

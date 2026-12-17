@@ -128,6 +128,15 @@ void main() {
       await controller.setPhysicalBufferSize(640, 360);
       await progressedAfterResize;
       await tester.pump(const Duration(milliseconds: 300));
+      if (Platform.isIOS) {
+        // A Flutter screenshot alone cannot detect a fixed-size native frame
+        // stretched by the compositor.
+        expect(await controller.getVideoSize(), const Size(320, 180));
+        await expectVideoPixels(
+          await controller.takeSnapshot(),
+          expectedSize: const Size(640, 360),
+        );
+      }
       expect(
         await controller.isPlaying(),
         isTrue,
@@ -151,13 +160,14 @@ void main() {
   );
 }
 
-Future<void> expectVideoPixels(List<int> png) async {
+Future<void> expectVideoPixels(List<int> png, {Size? expectedSize}) async {
   final codec = await ui.instantiateImageCodec(Uint8List.fromList(png));
   final frame = await codec.getNextFrame();
   final rgba = await frame.image.toByteData(format: ui.ImageByteFormat.rawRgba);
   var colored = 0;
   final colors = <int>{};
   final image = frame.image;
+  final size = Size(image.width.toDouble(), image.height.toDouble());
   final span = (image.width < image.height ? image.width : image.height) ~/ 4;
   for (var y = image.height ~/ 2 - span; y < image.height ~/ 2 + span; y += 8) {
     for (var x = image.width ~/ 2 - span; x < image.width ~/ 2 + span; x += 8) {
@@ -179,6 +189,7 @@ Future<void> expectVideoPixels(List<int> png) async {
   }
   image.dispose();
   codec.dispose();
+  if (expectedSize != null) expect(size, expectedSize);
   expect(
     colors.length,
     greaterThan(12),
