@@ -1,6 +1,6 @@
 name: vlc_flutter
 description: Native LibVLC 4 playback with Flutter external textures and direct FFI/JNI interop.
-version: 0.1.0
+version: 1.0.0
 homepage: https://github.com/arcticfox1919/vlc-flutter
 
 environment:
@@ -10,17 +10,17 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  ffi: ^2.1.4
-  jni: ^1.1.1
-  meta: ^1.17.0
+  ffi: ^2.2.0
+  jni: ^1.3.0
+  meta: ^1.19.0
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
-  pigeon: 30.0.4
-  ffigen: 22.0.0
-  jnigen: 1.0.1
+  pigeon: 31.0.0
+  ffigen: 23.0.0
+  jnigen: 1.1.1
 
 flutter:
   plugin:

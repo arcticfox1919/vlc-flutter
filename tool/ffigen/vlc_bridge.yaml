@@ -21,3 +21,5 @@ macros:
 typedefs:
   include:
     - VlcReply
+unions:
+  include: []

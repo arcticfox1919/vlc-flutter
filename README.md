@@ -146,7 +146,7 @@ flutter analyze
 flutter test
 ```
 
-JNIgen needs an Android SDK, JDK and compiled release classes. FFIgen needs libclang. `dart run pigeon --input pigeons/api.dart` also runs the configured JNI generator once native classes exist. The generator versions are pinned to the versions used by Pigeon 30.0.4's own Native Interop tooling.
+JNIgen needs an Android SDK, JDK and compiled release classes. FFIgen needs libclang. `dart run pigeon --input pigeons/api.dart` also runs the configured JNI generator once native classes exist. The generator versions are pinned in `pubspec.yaml` for reproducible builds.
 
 Run the deterministic native playback test on an Android emulator or iOS simulator:
 

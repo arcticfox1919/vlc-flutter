@@ -1,6 +1,6 @@
 PODS:
   - Flutter (1.0.0)
-  - vlc_flutter (0.1.0):
+  - vlc_flutter (1.0.0):
     - Flutter
     - VLCKit (= 4.0.0a26)
   - VLCKit (4.0.0a26)
@@ -21,7 +21,7 @@ EXTERNAL SOURCES:
 
 SPEC CHECKSUMS:
   Flutter: 71a624a5bc0c04062bf19101d501e466baf2fb47
-  vlc_flutter: 09018b3bc11b9e45959f8e9f537518f1c45f8680
+  vlc_flutter: 7a86324f3b3395a83599259de70bddbbc989d01c
   VLCKit: d52c41d6753e4cbfd3ec84a0e3403c3464dcd16a
 
 PODFILE CHECKSUM: 9c46fd01abff66081b39f5fa5767b3f1d0b11d76

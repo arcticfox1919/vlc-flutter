@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name             = 'vlc_flutter'
-  s.version          = '0.1.0'
+  s.version          = '1.0.0'
   s.summary          = 'LibVLC 4 playback using native Flutter external textures.'
   s.description      = 'Direct FFI control and IOSurface-backed GPU output for LibVLC 4.'
   s.homepage         = 'https://github.com/arcticfox1919/vlc-flutter'
